@@ -150,9 +150,26 @@ BtreeOMapManager::omap_set_keys(
   std::map<std::string, ceph::bufferlist> keys)
 {
   LOG_PREFIX(BtreeOMapManager::omap_set_keys);
-  for (auto &p: keys) {
+  if (keys.empty()) {
+    co_return;
+  }
+  // Load the tree root once and reuse it across keys. Each prior omap_set_key
+  // reloaded the root via get_omap_root → read_extent; for N attrs that was
+  // N redundant root lookups (hot on RGW PUT setattr batches).
+  // After a root split, omap_root's location/depth change and the old node is
+  // no longer the root — reload then.
+  auto root = co_await get_omap_root(
+    get_omap_context(t, omap_root), omap_root);
+  for (auto &p : keys) {
     DEBUGT("set key={}", t, p.first);
-    co_await omap_set_key(omap_root, t, p.first, p.second);
+    auto mresult = co_await root->insert(
+      get_omap_context(t, omap_root), p.first, p.second);
+    if (mresult.status == mutation_status_t::WAS_SPLIT) {
+      co_await handle_root_split(
+	get_omap_context(t, omap_root), omap_root, mresult);
+      root = co_await get_omap_root(
+	get_omap_context(t, omap_root), omap_root);
+    }
   }
 }
 
@@ -203,10 +220,32 @@ BtreeOMapManager::omap_rm_keys(
   std::set<std::string> keys)
 {
   LOG_PREFIX(BtreeOMapManager::omap_rm_keys);
+  if (keys.empty()) {
+    co_return;
+  }
   auto type = omap_root.get_type();
-  for (auto &p: keys) {
+  // Same root-reuse pattern as omap_set_keys: one get_omap_root for the
+  // batch, reload only if the root splits or merges away.
+  auto root = co_await get_omap_root(
+    get_omap_context(t, omap_root), omap_root);
+  for (auto &p : keys) {
     DEBUGT("{} remove key={} ...", t, type, p);
-    co_await omap_rm_key(omap_root, t, p);
+    auto mresult = co_await root->rm_key(
+      get_omap_context(t, omap_root), p);
+    if (mresult.status == mutation_status_t::WAS_SPLIT) {
+      co_await handle_root_split(
+	get_omap_context(t, omap_root), omap_root, mresult);
+      root = co_await get_omap_root(
+	get_omap_context(t, omap_root), omap_root);
+    } else if (mresult.status == mutation_status_t::NEED_MERGE) {
+      auto merge_node = *(mresult.need_merge);
+      if (merge_node->get_node_size() == 1 && omap_root.depth != 1) {
+	co_await handle_root_merge(
+	  get_omap_context(t, omap_root), omap_root, mresult);
+	root = co_await get_omap_root(
+	  get_omap_context(t, omap_root), omap_root);
+      }
+    }
   }
 }
 
