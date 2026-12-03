@@ -67,6 +67,17 @@ struct fltree_onode_manager_test_t
   FLTreeOnodeManagerRef manager;
   // the manager keys its trees by collection; this test uses a single one
   const coll_t cid{spg_t{pg_t{0, 0}}};
+  // summed over restarts, each of which recreates the manager
+  OnodeManager::location_hint_stats_t hint_stats;
+
+  void collect_hint_stats() {
+    if (manager) {
+      auto stats = manager->get_location_hint_stats();
+      hint_stats.lookups += stats.lookups;
+      hint_stats.hits += stats.hits;
+      hint_stats.stale_misses += stats.stale_misses;
+    }
+  }
 
   seastar::future<> set_up_fut() final {
     return tm_setup();
@@ -85,6 +96,7 @@ struct fltree_onode_manager_test_t
   }
 
   virtual seastar::future<> _destroy() final {
+    collect_hint_stats();
     manager.reset();
     collection_manager.reset();
     return TMTestState::_destroy();
@@ -251,91 +263,136 @@ struct fltree_onode_manager_test_t
     });
   }
 
+  // The manager reads the size at construction, so restart to apply it.
+  void set_location_cache_size(const std::string& size) {
+    crimson::common::local_conf().set_val(
+      "seastore_onode_location_cache_size", size).get();
+    restart();
+  }
+
+  void with_location_cache(std::function<void()>&& f) {
+    set_location_cache_size("8192");
+    hint_stats = {};
+    f();
+    collect_hint_stats();
+    logger().info("location hints: lookups={} hits={} stale_misses={}",
+                  hint_stats.lookups, hint_stats.hits, hint_stats.stale_misses);
+    ceph_assert(hint_stats.hits > 0);
+    set_location_cache_size("0");
+  }
+
+  void run_single();
+  void run_synthetic();
+
   fltree_onode_manager_test_t() {}
 };
+
+void fltree_onode_manager_test_t::run_single()
+{
+  uint64_t block_size = tm->get_block_size();
+  auto pool = KVPool<onode_item_t>::create_range({0, 1}, {128, 256}, block_size);
+  auto iter = pool.begin();
+  with_onode_write(iter, [](auto& t, auto& onode, auto& item) {
+    item.initialize(t, onode);
+  });
+  validate_onode(iter);
+
+  with_onode_write(iter, [](auto& t, auto& onode, auto& item) {
+    item.modify(t, onode);
+  });
+  validate_onode(iter);
+
+  validate_list_onodes(pool);
+
+  with_onode_write(iter, [this](auto& t, auto& onode, auto& item) {
+    OnodeRef onode_ref = &onode;
+    with_trans_intr(t, [&](auto &t) {
+      return manager->erase_onode(t, cid, onode_ref);
+    }).unsafe_get();
+  });
+  validate_erased(iter);
+}
+
+void fltree_onode_manager_test_t::run_synthetic()
+{
+  uint64_t block_size = tm->get_block_size();
+  auto pool = KVPool<onode_item_t>::create_range(
+      {0, 10000}, {32, 64, 128, 256, 512}, block_size);
+  auto start = pool.begin();
+  auto end = pool.end();
+  with_onodes_write(start, end,
+      [](auto& t, auto& onode, auto& item) {
+    item.initialize(t, onode);
+  });
+  restart();
+  validate_onodes(start, end);
+
+  validate_list_onodes(pool);
+
+  auto rd_start = pool.random_begin();
+  auto rd_end = rd_start + 50;
+  with_onodes_write(rd_start, rd_end,
+      [](auto& t, auto& onode, auto& item) {
+    item.modify(t, onode);
+  });
+  restart();
+  validate_onodes(start, end);
+
+  pool.shuffle();
+  rd_start = pool.random_begin();
+  rd_end = rd_start + 50;
+  with_onodes_write(rd_start, rd_end,
+      [](auto& t, auto& onode, auto& item) {
+    item.modify(t, onode);
+  });
+  restart();
+  validate_onodes(start, end);
+
+  pool.shuffle();
+  rd_start = pool.random_begin();
+  rd_end = rd_start + 50;
+  with_onodes_write(rd_start, rd_end,
+      [this](auto& t, auto& onode, auto& item) {
+    OnodeRef onode_ref = &onode;
+    with_trans_intr(t, [&](auto &t) {
+      return manager->erase_onode(t, cid, onode_ref);
+    }).unsafe_get();
+  });
+  restart();
+  validate_erased(rd_start, rd_end);
+  pool.erase_from_random(rd_start, rd_end);
+  start = pool.begin();
+  end = pool.end();
+  validate_onodes(start, end);
+
+  validate_list_onodes(pool);
+}
 
 TEST_P(fltree_onode_manager_test_t, 1_single)
 {
   run_async([this] {
-    uint64_t block_size = tm->get_block_size();
-    auto pool = KVPool<onode_item_t>::create_range({0, 1}, {128, 256}, block_size);
-    auto iter = pool.begin();
-    with_onode_write(iter, [](auto& t, auto& onode, auto& item) {
-      item.initialize(t, onode);
-    });
-    validate_onode(iter);
-
-    with_onode_write(iter, [](auto& t, auto& onode, auto& item) {
-      item.modify(t, onode);
-    });
-    validate_onode(iter);
-
-    validate_list_onodes(pool);
-
-    with_onode_write(iter, [this](auto& t, auto& onode, auto& item) {
-      OnodeRef onode_ref = &onode;
-      with_trans_intr(t, [&](auto &t) {
-        return manager->erase_onode(t, cid, onode_ref);
-      }).unsafe_get();
-    });
-    validate_erased(iter);
+    run_single();
   });
 }
 
 TEST_P(fltree_onode_manager_test_t, 2_synthetic)
 {
   run_async([this] {
-    uint64_t block_size = tm->get_block_size();
-    auto pool = KVPool<onode_item_t>::create_range(
-        {0, 10000}, {32, 64, 128, 256, 512}, block_size);
-    auto start = pool.begin();
-    auto end = pool.end();
-    with_onodes_write(start, end,
-        [](auto& t, auto& onode, auto& item) {
-      item.initialize(t, onode);
-    });
-    restart();
-    validate_onodes(start, end);
+    run_synthetic();
+  });
+}
 
-    validate_list_onodes(pool);
+TEST_P(fltree_onode_manager_test_t, 3_single_location_cache)
+{
+  run_async([this] {
+    with_location_cache([this] { run_single(); });
+  });
+}
 
-    auto rd_start = pool.random_begin();
-    auto rd_end = rd_start + 50;
-    with_onodes_write(rd_start, rd_end,
-        [](auto& t, auto& onode, auto& item) {
-      item.modify(t, onode);
-    });
-    restart();
-    validate_onodes(start, end);
-
-    pool.shuffle();
-    rd_start = pool.random_begin();
-    rd_end = rd_start + 50;
-    with_onodes_write(rd_start, rd_end,
-        [](auto& t, auto& onode, auto& item) {
-      item.modify(t, onode);
-    });
-    restart();
-    validate_onodes(start, end);
-
-    pool.shuffle();
-    rd_start = pool.random_begin();
-    rd_end = rd_start + 50;
-    with_onodes_write(rd_start, rd_end,
-        [this](auto& t, auto& onode, auto& item) {
-      OnodeRef onode_ref = &onode;
-      with_trans_intr(t, [&](auto &t) {
-        return manager->erase_onode(t, cid, onode_ref);
-      }).unsafe_get();
-    });
-    restart();
-    validate_erased(rd_start, rd_end);
-    pool.erase_from_random(rd_start, rd_end);
-    start = pool.begin();
-    end = pool.end();
-    validate_onodes(start, end);
-
-    validate_list_onodes(pool);
+TEST_P(fltree_onode_manager_test_t, 4_synthetic_location_cache)
+{
+  run_async([this] {
+    with_location_cache([this] { run_synthetic(); });
   });
 }
 
