@@ -297,6 +297,12 @@ options:
   level: dev
   desc: default logical address space reservation for SeaStore objects' data
   default: 16777216
+- name: seastore_onode_location_cache_size
+  type: uint
+  level: advanced
+  desc: Per-collection LRU size for SeaStore onode leaf-location hints
+        (ghobject -> leaf laddr). 0 disables the cache (default until A/B).
+  default: 0
 # TODO: implement sub-extent checksum and deprecate this configuration.
 - name: seastore_full_integrity_check
   type: bool
