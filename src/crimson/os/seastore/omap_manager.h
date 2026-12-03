@@ -80,6 +80,27 @@ public:
     std::string key) = 0;
 
   /**
+   * get multiple key value mappings in omap
+   *
+   * Loads the tree root once and looks up each key against that root.
+   * Missing keys are omitted from the result (same as looping
+   * omap_get_value and skipping nullopt).
+   *
+   * @param omap_root_t &omap_root, omap btree root information
+   * @param Transaction &t, current transaction
+   * @param keys, set of omap keys to fetch
+   * @retval map of found key→value pairs
+   */
+  using omap_keys_t = std::set<std::string>;
+  using omap_values_t = std::map<std::string, bufferlist, std::less<>>;
+  using omap_get_values_iertr = omap_get_value_iertr;
+  using omap_get_values_ret = omap_get_values_iertr::future<omap_values_t>;
+  virtual omap_get_values_ret omap_get_values(
+    const omap_root_t &omap_root,
+    Transaction &t,
+    const omap_keys_t &keys) = 0;
+
+  /**
    * set key value mapping in omap
    *
    * @param omap_root_t &omap_root,  omap btree root information

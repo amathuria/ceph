@@ -143,6 +143,32 @@ BtreeOMapManager::omap_get_value(
   co_return co_await extent->get_value(get_omap_context(t, omap_root), key);
 }
 
+BtreeOMapManager::omap_get_values_ret
+BtreeOMapManager::omap_get_values(
+  const omap_root_t &omap_root,
+  Transaction &t,
+  const omap_keys_t &keys)
+{
+  LOG_PREFIX(BtreeOMapManager::omap_get_values);
+  omap_values_t ret;
+  if (keys.empty()) {
+    co_return ret;
+  }
+  // Same root-reuse pattern as omap_set_keys: one get_omap_root for the
+  // batch. Reads do not split/merge the root, so no reload is needed.
+  auto root = co_await get_omap_root(
+    get_omap_context(t, omap_root), omap_root);
+  for (auto &key : keys) {
+    DEBUGT("get key={}", t, key);
+    auto opt = co_await root->get_value(
+      get_omap_context(t, omap_root), key);
+    if (opt) {
+      ret.emplace(key, std::move(*opt));
+    }
+  }
+  co_return ret;
+}
+
 BtreeOMapManager::omap_set_keys_ret
 BtreeOMapManager::omap_set_keys(
   omap_root_t &omap_root,

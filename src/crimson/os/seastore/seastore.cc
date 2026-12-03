@@ -3829,31 +3829,13 @@ SeaStore::Shard::omaptree_get_values(
     return seastar::do_with(
       std::move(manager),
       std::move(root),
-      omap_values_t(),
-      [&t, &keys, type, FNAME](auto &manager, auto &root, auto &ret)
+      [&t, &keys, type, FNAME](auto &manager, auto &root)
     {
-      return trans_intr::do_for_each(
-	keys.begin(),
-	keys.end(),
-	[&t, &manager, &root, &ret] (auto &key)
-      {
-	return manager.omap_get_value(
-	  root,
-	  t,
-	  key
-	).si_then([&ret, &key](auto &&p) {
-	  if (p) {
-	    bufferlist bl;
-	    bl.append(*p);
-	    ret.emplace(
-	      std::move(key),
-	      std::move(bl));
-	  }
-	  return seastar::now();
-	});
-      }).si_then([&t, &ret, &keys, type, FNAME] {
+      // Btree path loads the omap root once for the whole key set.
+      return manager.omap_get_values(root, t, keys
+      ).si_then([&t, &keys, type, FNAME](auto ret) {
 	DEBUGT("{} {} keys got {} values", t, type, keys.size(), ret.size());
-	return std::move(ret);
+	return ret;
       });
     });
   };

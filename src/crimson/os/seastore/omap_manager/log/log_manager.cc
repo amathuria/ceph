@@ -470,6 +470,25 @@ LogManager::omap_get_value(
     co_await get_dup_addr_from_root(t, log_root.addr), key);
 }
 
+LogManager::omap_get_values_ret
+LogManager::omap_get_values(
+  const omap_root_t &log_root,
+  Transaction &t,
+  const omap_keys_t &keys)
+{
+  LOG_PREFIX(LogManager::omap_get_values);
+  DEBUGT("keys={}", t, keys.size());
+  assert(log_root.get_type() == omap_type_t::LOG);
+  omap_values_t ret;
+  for (auto &key : keys) {
+    auto opt = co_await omap_get_value(log_root, t, key);
+    if (opt) {
+      ret.emplace(key, std::move(*opt));
+    }
+  }
+  co_return ret;
+}
+
 LogManager::omap_list_ret
 LogManager::omap_list(
   const omap_root_t &log_root,

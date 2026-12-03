@@ -76,6 +76,11 @@ public:
     Transaction &t,
     std::string key) final;
 
+  omap_get_values_ret omap_get_values(
+    const omap_root_t &omap_root,
+    Transaction &t,
+    const omap_keys_t &keys) final;
+
   omap_set_key_ret omap_set_key(
     omap_root_t &omap_root,
     Transaction &t,
