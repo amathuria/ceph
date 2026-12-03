@@ -12,6 +12,7 @@
 #include "fwd.h"
 #include "node.h"
 #include "node_extent_manager.h"
+#include "node_identity_index.h"
 #include "stages/key_layout.h"
 #include "super.h"
 #include "value.h"
@@ -92,7 +93,8 @@ class Btree {
     ValueImpl value() {
       assert(!is_end());
       return p_tree->value_builder.build_value(
-        get_ghobj().hobj, *p_tree->nm, p_tree->value_builder, p_cursor);
+        get_ghobj().hobj, *p_tree->nm, p_tree->value_builder, p_cursor,
+        &p_tree->node_index);
     }
 
     bool operator==(const Cursor& o) const { return operator<=>(o) == 0; }
@@ -114,8 +116,10 @@ class Btree {
     eagain_ifuture<Cursor> erase(Transaction& t) {
       assert(!is_end());
       auto this_obj = *this;
-      return p_cursor->erase<FORCE_MERGE>(p_tree->get_context(t), true
-      ).si_then([this_obj, this] (Ref<tree_cursor_t> next_cursor) {
+      return p_tree->ensure_leaf_tracked(t, p_cursor
+      ).si_then([this, &t] {
+        return p_cursor->erase<FORCE_MERGE>(p_tree->get_context(t), true);
+      }).si_then([this_obj, this] (Ref<tree_cursor_t> next_cursor) {
         assert(p_cursor->is_invalid());
         if (next_cursor) {
           assert(!next_cursor->is_end());
@@ -214,6 +218,37 @@ class Btree {
   }
 
   /**
+   * find_by_leaf_hint
+   *
+   * Soft-load leaf at leaf_hint and search only that leaf for obj.
+   * Returns an end Cursor on soft-miss or key mismatch (caller falls back
+   * to find()). Always key-verifies; never trusts the hint alone.
+   */
+  eagain_ifuture<Cursor> find_by_leaf_hint(
+      Transaction& t, const ghobject_t& obj, laddr_t leaf_hint) {
+    return seastar::do_with(
+      key_hobj_t{obj},
+      [this, &t, leaf_hint](auto& key) -> eagain_ifuture<Cursor> {
+        return Node::try_load_leaf(get_context(t), leaf_hint
+        ).si_then([this, &t, &key](auto maybe_leaf) -> eagain_ifuture<Cursor> {
+          if (!maybe_leaf) {
+            return eagain_iertr::make_ready_future<Cursor>(
+                Cursor::make_end(this));
+          }
+          return (*maybe_leaf)->lower_bound(get_context(t), key
+          ).si_then([this](auto result) {
+            if (result.match() == MatchKindBS::EQ) {
+              return Cursor(this, result.p_cursor);
+            } else {
+              return Cursor::make_end(this);
+            }
+          });
+        });
+      }
+    );
+  }
+
+  /**
    * lower_bound
    *
    * Returns a Cursor pointing to the element that is equal to the key, or the
@@ -297,8 +332,10 @@ class Btree {
   eagain_ifuture<> erase(Transaction& t, Value& value) {
     assert(value.is_tracked());
     auto ref_cursor = value.p_cursor;
-    return ref_cursor->erase(get_context(t), false
-    ).si_then([ref_cursor] (auto next_cursor) {
+    return ensure_leaf_tracked(t, ref_cursor
+    ).si_then([this, &t, ref_cursor] {
+      return ref_cursor->erase(get_context(t), false);
+    }).si_then([ref_cursor] (auto next_cursor) {
       assert(ref_cursor->is_invalid());
       assert(!next_cursor);
     });
@@ -360,12 +397,36 @@ class Btree {
 
  private:
   context_t get_context(Transaction& t) {
-    return {*nm, value_builder, t};
+    return {*nm, value_builder, t, &node_index};
+  }
+
+  // find_by_leaf_hint() can return a cursor whose leaf has no parent link.
+  // Erase needs that link to merge or fix the parent index, so descend to
+  // the key: the descent reuses the same leaf through node_index and links
+  // it to its parent (or makes it the root).
+  eagain_ifuture<> ensure_leaf_tracked(
+      Transaction& t, const Ref<tree_cursor_t>& p_cursor) {
+    if (p_cursor->is_leaf_tracked()) {
+      return eagain_iertr::now();
+    }
+    return seastar::do_with(
+      key_hobj_t{p_cursor->get_key_view(
+          value_builder.get_header_magic()).to_ghobj()},
+      [this, &t, p_cursor](auto& key) {
+        return get_root(t).si_then([this, &t, &key](auto root) {
+          return root->lower_bound(get_context(t), key);
+        }).si_then([p_cursor](auto result) {
+          ceph_assert(result.p_cursor == p_cursor);
+          ceph_assert(p_cursor->is_leaf_tracked());
+        });
+      }
+    );
   }
 
   eagain_ifuture<Ref<Node>> get_root(Transaction& t) {
     auto root = root_tracker->get_root(t);
     if (root) {
+      root->maybe_register(get_context(t));
       return seastar::make_ready_future<Ref<Node>>(root);
     } else {
       return Node::load_root(get_context(t), *root_tracker);
@@ -375,6 +436,7 @@ class Btree {
   NodeExtentManagerURef nm;
   const ValueBuilderImpl<ValueImpl> value_builder;
   RootNodeTrackerURef root_tracker;
+  NodeIdentityIndex node_index;
 
   friend class DummyChildPool;
 };

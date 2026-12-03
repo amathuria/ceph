@@ -120,6 +120,11 @@ class tree_cursor_t final
    */
   bool is_tracked() const { return !!ref_leaf_node && !position.is_end(); }
 
+  laddr_t get_leaf_laddr() const;
+
+  /// Whether the leaf is linked into the tree (has a parent or is the root).
+  bool is_leaf_tracked() const;
+
   /**
    * is_invalid
    *
@@ -391,11 +396,26 @@ class Node
   /// Print the node name
   const std::string& get_name() const;
 
+  laddr_t get_laddr() const;
+
+  /// Register this node in c.node_index for the current transaction (idempotent).
+  void maybe_register(context_t c);
+
   /// Initializes the tree by allocating an empty root node.
   static eagain_ifuture<> mkfs(context_t, RootNodeTracker&);
 
   /// Loads the tree root. The tree must be initialized.
   static eagain_ifuture<Ref<Node>> load_root(context_t, RootNodeTracker&);
+
+  /**
+   * try_load_leaf
+   *
+   * Soft-load a leaf at addr for the onode location-hint fast path.
+   * Returns nullopt on missing/wrong-type extents instead of aborting.
+   * Registers the leaf in c.node_index when present.
+   */
+  static eagain_ifuture<std::optional<Ref<LeafNode>>> try_load_leaf(
+      context_t, laddr_t);
 
   // Only for unit test purposes.
   void test_make_destructable(context_t, NodeExtentMutable&, Super::URef&&);
@@ -478,6 +498,10 @@ class Node
   Super::URef super;
   // as child/non-root
   std::optional<parent_info_t> _parent_info;
+
+  // Optional registration in the tree's NodeIdentityIndex (hint fast path).
+  NodeIdentityIndex *node_index = nullptr;
+  Transaction *index_txn = nullptr;
 
  private:
   static eagain_ifuture<Ref<Node>> load(context_t, laddr_t, bool expect_is_level_tail);
@@ -648,6 +672,7 @@ class LeafNode final : public Node {
   extent_len_t get_node_size() const;
   std::tuple<key_view_t, const value_header_t*> get_kv(const search_position_t&) const;
   eagain_ifuture<Ref<tree_cursor_t>> get_next_cursor(context_t, const search_position_t&);
+  using Node::is_tracked;
 
   /**
    * erase
