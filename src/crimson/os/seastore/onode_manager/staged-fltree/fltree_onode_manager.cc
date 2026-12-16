@@ -172,6 +172,7 @@ FLTreeOnodeManager::get_onode_ret FLTreeOnodeManager::get_onode(
   const ghobject_t &hoid)
 {
   LOG_PREFIX(FLTreeOnodeManager::get_onode);
+  count_onode_lookup_src(trans);
   return collection_exists(trans, cid
   ).si_then([this, &trans, &cid, &hoid, FNAME](bool exists) -> get_onode_ret {
     if (!exists) {
@@ -238,6 +239,7 @@ FLTreeOnodeManager::get_or_create_onode(
   const ghobject_t &hoid)
 {
   LOG_PREFIX(FLTreeOnodeManager::get_or_create_onode);
+  count_onode_lookup_src(trans);
   auto &entry = tree_entry_for(cid);
   auto &tree = *entry.tree;
   auto loc = location_ref(entry, hoid);

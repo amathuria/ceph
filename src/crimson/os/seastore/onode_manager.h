@@ -95,6 +95,18 @@ public:
     return {};
   }
 
+  /// Diagnostic: onode lookups (get_onode + get_or_create_onode) split by
+  /// transaction source, to measure how many onode lookups one client op
+  /// drives (e.g. the OBC-load READ txn vs the MUTATE write txn).
+  struct onode_lookup_src_stats_t {
+    uint64_t mutate = 0;  // MUTATE (write) transactions
+    uint64_t read = 0;    // READ transactions (e.g. OBC metadata load)
+    uint64_t other = 0;   // background: cleaner / trim / promote etc.
+  };
+  virtual onode_lookup_src_stats_t get_onode_lookup_src_stats() const {
+    return {};
+  }
+
   virtual ~OnodeManager() {}
 };
 using OnodeManagerRef = std::unique_ptr<OnodeManager>;

@@ -346,6 +346,33 @@ void SeaStore::Shard::register_metrics(store_index_t store_index)
         sm::description("cached hint present but key validation failed"),
         {sm::label_instance("shard_store_index", std::to_string(store_index))}
       ),
+      sm::make_counter(
+        "onode_lookups_mutate",
+        [this] {
+          return onode_manager
+            ? onode_manager->get_onode_lookup_src_stats().mutate : 0;
+        },
+        sm::description("onode lookups from MUTATE (write) transactions"),
+        {sm::label_instance("shard_store_index", std::to_string(store_index))}
+      ),
+      sm::make_counter(
+        "onode_lookups_read",
+        [this] {
+          return onode_manager
+            ? onode_manager->get_onode_lookup_src_stats().read : 0;
+        },
+        sm::description("onode lookups from READ transactions (e.g. OBC load)"),
+        {sm::label_instance("shard_store_index", std::to_string(store_index))}
+      ),
+      sm::make_counter(
+        "onode_lookups_other",
+        [this] {
+          return onode_manager
+            ? onode_manager->get_onode_lookup_src_stats().other : 0;
+        },
+        sm::description("onode lookups from background transactions"),
+        {sm::label_instance("shard_store_index", std::to_string(store_index))}
+      ),
     }
   );
 

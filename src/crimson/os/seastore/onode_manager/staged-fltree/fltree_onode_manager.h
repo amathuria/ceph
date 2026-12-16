@@ -428,6 +428,21 @@ class FLTreeOnodeManager : public crimson::os::seastore::OnodeManager {
   uint64_t location_hint_hits = 0;
   uint64_t location_hint_misses = 0;
 
+  // Diagnostic: onode lookups split by transaction source, to see how many
+  // onode lookups a single client write drives (OBC-load READ txn vs the
+  // MUTATE write txn). Not tied to the location cache; counts every call.
+  uint64_t onode_lookups_mutate = 0;
+  uint64_t onode_lookups_read = 0;
+  uint64_t onode_lookups_other = 0;
+
+  void count_onode_lookup_src(const Transaction &trans) {
+    switch (trans.get_src()) {
+    case Transaction::src_t::MUTATE: ++onode_lookups_mutate; break;
+    case Transaction::src_t::READ:   ++onode_lookups_read;   break;
+    default:                         ++onode_lookups_other;  break;
+    }
+  }
+
   tree_entry_t &tree_entry_for(const coll_t &cid) {
     auto it = trees.find(cid);
     if (it == trees.end()) {
@@ -527,6 +542,10 @@ public:
 
   location_hint_stats_t get_location_hint_stats() const final {
     return {location_hint_lookups, location_hint_hits, location_hint_misses};
+  }
+
+  onode_lookup_src_stats_t get_onode_lookup_src_stats() const final {
+    return {onode_lookups_mutate, onode_lookups_read, onode_lookups_other};
   }
 
   contains_onode_ret contains_onode(
