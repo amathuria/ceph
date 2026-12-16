@@ -325,7 +325,7 @@ void SeaStore::Shard::register_metrics(store_index_t store_index)
           return onode_manager
             ? onode_manager->get_location_hint_stats().lookups : 0;
         },
-        sm::description("get_onode + get_or_create_onode calls"),
+        sm::description("get_onode (read path) hint lookups"),
         {sm::label_instance("shard_store_index", std::to_string(store_index))}
       ),
       sm::make_counter(

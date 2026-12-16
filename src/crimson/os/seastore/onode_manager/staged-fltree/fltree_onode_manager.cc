@@ -238,30 +238,15 @@ FLTreeOnodeManager::get_or_create_onode(
   const ghobject_t &hoid)
 {
   LOG_PREFIX(FLTreeOnodeManager::get_or_create_onode);
-  ++location_hint_lookups;
   auto &entry = tree_entry_for(cid);
   auto &tree = *entry.tree;
   auto loc = location_ref(entry, hoid);
 
-  // Overwrite-heavy paths (e.g. OP_WRITE) always come through here, not
-  // get_onode. Try the leaf+slot hint before a full insert/find walk.
-  if (auto hint = find_location(loc); hint) {
-    auto cursor = co_await tree.find_by_leaf_hint(
-        trans, hoid, hint->leaf_laddr, hint->pos);
-    if (!cursor.is_end()) {
-      ++location_hint_hits;
-      TRACET("location hint hit for {}", trans, hoid);
-      remember_location(loc, cursor.get_leaf_laddr(),
-                        cursor.get_search_position());
-      auto flonode = new FLTreeOnode(hoid.hobj, cursor.value());
-      assert(flonode->get_clone_prefix());
-      co_return flonode;
-    }
-    ++location_hint_misses;
-    forget_location(loc);
-    TRACET("location hint miss for {}, falling back to insert", trans, hoid);
-  }
-
+  // Writes only populate the location cache; they do not consume hints.
+  // The hint path showed no measurable benefit on the overwrite workload
+  // (and was flat-to-slightly-negative on the trial rig), so this path
+  // keeps its normal tree.insert walk and merely refreshes the hint for
+  // later reads via get_onode. Hint consumption lives in get_onode only.
   auto [cursor, created] = co_await tree.insert(
     trans, hoid,
     OnodeTree::tree_value_config_t{sizeof(onode_layout_t)});
