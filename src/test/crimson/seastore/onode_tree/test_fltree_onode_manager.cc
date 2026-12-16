@@ -270,14 +270,16 @@ struct fltree_onode_manager_test_t
     restart();
   }
 
-  void with_location_cache(std::function<void()>&& f) {
-    set_location_cache_size("8192");
+  void with_location_cache(std::function<void()>&& f,
+                           const std::string& size = "8192",
+                           bool expect_hits = true) {
+    set_location_cache_size(size);
     hint_stats = {};
     f();
     collect_hint_stats();
     logger().info("location hints: lookups={} hits={} stale_misses={}",
                   hint_stats.lookups, hint_stats.hits, hint_stats.stale_misses);
-    ceph_assert(hint_stats.hits > 0);
+    ceph_assert(!expect_hits || hint_stats.hits > 0);
     set_location_cache_size("0");
   }
 
@@ -393,6 +395,14 @@ TEST_P(fltree_onode_manager_test_t, 4_synthetic_location_cache)
 {
   run_async([this] {
     with_location_cache([this] { run_synthetic(); });
+  });
+}
+
+TEST_P(fltree_onode_manager_test_t, 5_synthetic_small_location_cache)
+{
+  run_async([this] {
+    // far fewer entries than onodes, so hints are evicted and refilled
+    with_location_cache([this] { run_synthetic(); }, "64", false);
   });
 }
 
